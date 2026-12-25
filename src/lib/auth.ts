@@ -67,12 +67,19 @@ export const authOptions: NextAuthOptions = {
     signIn: "/login",
     error: "/login",
   },
+  events: {
+    async signOut() {
+      const { clearSuiteSession } = await import("@/lib/suite-session");
+      clearSuiteSession();
+    },
+  },
   providers: [
     CredentialsProvider({
       name: "Credentials",
       credentials: {
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" },
+        otp: { label: "Authenticator code", type: "text" },
       },
       async authorize(credentials) {
         const parsed = loginSchema.safeParse(credentials);
@@ -85,6 +92,17 @@ export const authOptions: NextAuthOptions = {
           const valid = await compare(parsed.data.password, staff.passwordHash);
           if (!valid) return null;
 
+          const { findSuiteAdjuster } = await import("@/lib/suite-adjuster");
+          const { openMfaSecret, verifyTotp } = await import("@/lib/security/totp");
+          const adjuster = await findSuiteAdjuster(parsed.data.email);
+          if (adjuster?.mfaEnabledAt && adjuster.mfaSecret) {
+            const otp = typeof credentials?.otp === "string" ? credentials.otp : "";
+            if (!otp) throw new Error("MFA_REQUIRED");
+            if (!verifyTotp(openMfaSecret(adjuster.mfaSecret), otp)) {
+              throw new Error("MFA_INVALID");
+            }
+          }
+
           return {
             id: staff.id,
             email: staff.email,
@@ -92,6 +110,9 @@ export const authOptions: NextAuthOptions = {
             role: staff.role,
           };
         } catch (err) {
+          if (err instanceof Error && (err.message === "MFA_REQUIRED" || err.message === "MFA_INVALID")) {
+            throw err;
+          }
           console.error("[BLACKGATE] sign-in directory error", err);
           return null;
         }

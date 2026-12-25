@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { signOut } from "next-auth/react";
+import { readSuiteStatus, suiteSignOut, touchSuiteSession } from "@/lib/suite-client";
 import {
   STAFF_CLOSED_KEY,
   STAFF_IDLE_MS,
@@ -99,7 +100,7 @@ export function IdleSessionGuard() {
       if (signingOutRef.current) return;
       signingOutRef.current = true;
       storageRemove(localStorage, STAFF_CLOSED_KEY);
-      void signOut({ callbackUrl: `/login?reason=${reason}` });
+      void suiteSignOut(`/login?reason=${reason}`);
     };
 
     const sameTabLock = storageGet(sessionStorage, STAFF_LOCK_KEY);
@@ -123,19 +124,43 @@ export function IdleSessionGuard() {
     const arm = () => {
       lastActivityRef.current = Date.now();
       clear();
-      timerRef.current = setTimeout(() => leave("idle"), STAFF_IDLE_MS);
+      timerRef.current = setTimeout(() => {
+        void readSuiteStatus().then((status) => {
+          if (status.configured && status.active) {
+            arm();
+            return;
+          }
+          if (!status.configured) {
+            signingOutRef.current = true;
+            storageRemove(localStorage, STAFF_CLOSED_KEY);
+            void signOut({ callbackUrl: "/login?reason=idle" });
+            return;
+          }
+          leave("idle");
+        });
+      }, STAFF_IDLE_MS);
     };
 
-    const onActivity = () => arm();
+    const onActivity = () => {
+      arm();
+      void touchSuiteSession();
+    };
 
     const onVisibility = () => {
       if (document.visibilityState !== "visible") return;
-      if (remaining() <= 0) {
-        leave("idle");
-        return;
-      }
-      clear();
-      timerRef.current = setTimeout(() => leave("idle"), remaining());
+      void readSuiteStatus().then((status) => {
+        if (status.configured) {
+          if (!status.active) leave("idle");
+          else arm();
+          return;
+        }
+        if (remaining() <= 0) {
+          leave("idle");
+          return;
+        }
+        clear();
+        timerRef.current = setTimeout(() => leave("idle"), remaining());
+      });
     };
 
     const onPageShow = (event: PageTransitionEvent) => {
@@ -151,12 +176,23 @@ export function IdleSessionGuard() {
       const remainingTabs = unregisterTab();
       if (remainingTabs === 0) {
         storageSet(localStorage, STAFF_CLOSED_KEY, String(Date.now()));
+        try {
+          navigator.sendBeacon("/api/suite/logout");
+        } catch {
+          void fetch("/api/suite/logout", { method: "POST", keepalive: true });
+        }
       }
     };
 
     arm();
     registerTab();
-    const heartbeat = window.setInterval(registerTab, 10_000);
+    void touchSuiteSession();
+    const heartbeat = window.setInterval(() => {
+      registerTab();
+      void readSuiteStatus().then((status) => {
+        if (status.configured && !status.active) leave("idle");
+      });
+    }, 10_000);
 
     for (const event of ACTIVITY_EVENTS) {
       window.addEventListener(event, onActivity, { passive: true });

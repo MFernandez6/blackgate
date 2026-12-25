@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { BlackgateMark } from "@/components/brand/blackgate-mark";
 import { STAFF_CLOSED_KEY, STAFF_IDLE_MS, STAFF_LOCK_KEY } from "@/lib/session-security";
+import { establishSuiteSession } from "@/lib/suite-client";
 import { BlacklineLogo } from "@/components/brand/blackline-mark";
 
 type LoginValues = z.infer<typeof loginSchema>;
@@ -32,6 +33,8 @@ export default function LoginForm() {
         : leaveReason === "expired"
           ? "Session expired. Sign in again to continue."
           : null;
+  const [needsOtp, setNeedsOtp] = useState(false);
+  const [otp, setOtp] = useState("");
   const [error, setError] = useState(() => {
     if (authError === "Configuration" || authError === "Callback") {
       return "Sign-in could not finish. On Vercel, set NEXTAUTH_SECRET and NEXTAUTH_URL (your live BLACKGATE URL), plus DATABASE_URL from BLACKBOX.";
@@ -54,16 +57,25 @@ export default function LoginForm() {
     const res = await signIn("credentials", {
       email: values.email,
       password: values.password,
+      otp: needsOtp ? otp : "",
       redirect: false,
     });
     if (res?.error) {
+      if (res.error === "MFA_REQUIRED") {
+        setNeedsOtp(true);
+        return;
+      }
       setError(
-        res.error === "Configuration" || res.error === "Callback"
-          ? "Sign-in could not finish. Set NEXTAUTH_SECRET and NEXTAUTH_URL on Vercel to this site’s URL."
-          : "Sign-in rejected. Use your BLACKBOX employee email and password."
+        res.error === "MFA_INVALID"
+          ? "Authenticator code rejected. Check the time on your phone and retry."
+          : res.error === "Configuration" || res.error === "Callback"
+            ? "Sign-in could not finish. Set NEXTAUTH_SECRET and NEXTAUTH_URL on Vercel to this site’s URL."
+            : "Sign-in rejected. Use your BLACKBOX employee email and password."
       );
+      if (res.error === "MFA_INVALID") setOtp("");
       return;
     }
+    await establishSuiteSession();
     try {
       sessionStorage.setItem(STAFF_LOCK_KEY, "1");
       localStorage.removeItem(STAFF_CLOSED_KEY);
@@ -141,11 +153,26 @@ export default function LoginForm() {
               <p className="text-xs text-denied">{errors.password.message}</p>
             ) : null}
           </div>
+          {needsOtp ? (
+            <div className="space-y-2">
+              <Label htmlFor="otp">Authenticator code</Label>
+              <Input
+                id="otp"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                autoFocus
+                maxLength={6}
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+              />
+              <p className="text-xs text-brand-slate">Enter the 6-digit code from your authenticator app.</p>
+            </div>
+          ) : null}
           <Button
             type="submit"
             variant="solid"
             className="w-full"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (needsOtp && otp.length !== 6)}
           >
             {isSubmitting ? "Authenticating…" : "Enter BLACKGATE™"}
           </Button>

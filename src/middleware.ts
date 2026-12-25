@@ -1,5 +1,6 @@
 import { withAuth } from "next-auth/middleware";
 import { NextResponse } from "next/server";
+import { suiteCookiePresent } from "@/lib/suite-cookie";
 
 if (!process.env.NEXTAUTH_URL && process.env.VERCEL_URL) {
   process.env.NEXTAUTH_URL = `https://${process.env.VERCEL_URL}`;
@@ -17,7 +18,14 @@ function lockStaffResponse(res: NextResponse) {
 }
 
 export default withAuth(
-  function middleware() {
+  function middleware(req) {
+    const token = req.nextauth.token;
+    if (!token && suiteCookiePresent(req.cookies) && !req.nextUrl.pathname.startsWith("/login")) {
+      const url = req.nextUrl.clone();
+      url.pathname = "/api/suite/continue";
+      url.search = `?callbackUrl=${encodeURIComponent(`${req.nextUrl.pathname}${req.nextUrl.search}`)}`;
+      return NextResponse.redirect(url);
+    }
     return lockStaffResponse(NextResponse.next());
   },
   {
@@ -25,7 +33,7 @@ export default withAuth(
       authorized: ({ token, req }) => {
         const path = req.nextUrl.pathname;
         if (path.startsWith("/login")) return true;
-        return !!token;
+        return !!token || suiteCookiePresent(req.cookies);
       },
     },
     pages: {
